@@ -11892,7 +11892,10 @@ window.initEventStrategyHeader = async function () {
     },
     bfcm: {
       eventName: 'Black Friday & Cyber Monday',
-      ordersSheetId: window.SHEET_CFG.SHEET_BFCM_ORDERS.fileId, ordersGid: '942023472',
+      // 2026-12-10: the BFCM tab (gid 942023472) lives in the ORDERS workbook,
+      // but SHEET_BFCM_ORDERS in Vercel points at the Subscriptions workbook
+      // (400 error, page never loaded). Read the orders workbook's id instead.
+      ordersSheetId: window.SHEET_CFG.SHEET_ORDERS.fileId, ordersGid: '942023472',
       adOrdersSheetId: AD_ORDERS_SHEET_ID, adOrdersGid: '23521749',
       prefix: 'bfcm',
     },

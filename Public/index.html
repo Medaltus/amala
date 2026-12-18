@@ -5383,32 +5383,59 @@ async function initSns() {
   const PRODUCT_NAMES_SHEET_ID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.fileId;
   const PRODUCT_NAMES_GID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.gid;
 
-  // ADDED 2026-12-18 — see buildTopProductsTable. Reads the "amala purchased"
-  // tab (Amazon Ads Purchased Product report) from the Ads Detail Cache.
+  // ADDED 2026-12-18 per Jaclyn — credit ad units to the product actually
+  // BOUGHT, in the Sales by Product table (Units / Units (Ads) / Units (Organic)).
+  // The Ad Orders sheet gives Sponsored Products + Sponsored Display units per
+  // ADVERTISED product, so a shopper who clicked one product's ad and bought
+  // another was counted on the advertised row (which could then show more ad
+  // units than units sold). From the Ads Detail Cache:
+  //   "<brand> purchased"    (Amazon SP Purchased Product report) — units of a
+  //                          different product bought after an ad move from
+  //                          the advertised ASIN to the purchased ASIN
+  //   "<brand> sb purchased" (Amazon SB Purchased Product report) — Sponsored
+  //                          Brands units added to the product bought (SB has
+  //                          no per-product units in the Ad Orders sheet)
   const ADS_DETAIL_SHEET_ID = '1IqWkD-bmRktYLmOTBZyW3MWF0Ujo9754eRbHMLpb23c';
+  const ADS_DETAIL_BRAND_TAB = 'amala';
+  async function fetchAdsDetailTab(tab) {
+    const url = `https://docs.google.com/spreadsheets/d/${ADS_DETAIL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&_cb=${Date.now()}`;
+    const csv = await fetch(url).then(r => r.ok ? r.text() : '').catch(() => '');
+    if (!csv || !csv.startsWith('"date"')) return [];
+    const lines = csv.trim().split('\n');
+    const head = parseCsvLine(lines[0]).map(h => h.replace(/^"|"$/g, '').trim());
+    // A tab that doesn't exist makes gviz return the first tab instead — only
+    // accept the purchased-product layout.
+    if (!head.includes('purchased_asin')) return [];
+    return lines.slice(1).map(l => {
+      const c = parseCsvLine(l).map(v => v.replace(/^"|"$/g, '').trim());
+      return Object.fromEntries(head.map((h, i) => [h, c[i] || '']));
+    });
+  }
   async function reassignAdUnitsToPurchased(map, year, month) {
     try {
-      const url = `https://docs.google.com/spreadsheets/d/${ADS_DETAIL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('amala purchased')}&_cb=${Date.now()}`;
-      const csv = await fetch(url).then(r => r.ok ? r.text() : '').catch(() => '');
-      if (!csv || !csv.startsWith('"date"')) return;
-      const lines = csv.trim().split('\n');
-      const head = parseCsvLine(lines[0]).map(h => h.replace(/^"|"$/g, '').trim());
-      const iDate = head.indexOf('date'), iAdv = head.indexOf('advertised_asin'), iBuy = head.indexOf('purchased_asin'), iUnits = head.indexOf('units');
-      if ([iDate, iAdv, iBuy, iUnits].some(i => i < 0)) return;
       const prefix = `${year}-${String(month).padStart(2, '0')}`;
-      for (let i = 1; i < lines.length; i++) {
-        const c = parseCsvLine(lines[i]).map(v => v.replace(/^"|"$/g, '').trim());
-        if (!String(c[iDate] || '').startsWith(prefix)) continue;
-        const adv = String(c[iAdv] || '').toUpperCase(), buy = String(c[iBuy] || '').toUpperCase();
-        const units = parseInt(c[iUnits], 10) || 0;
-        if (!adv || !buy || adv === buy || !units) continue;
+      const [sp, sb] = await Promise.all([
+        fetchAdsDetailTab(`${ADS_DETAIL_BRAND_TAB} purchased`),
+        fetchAdsDetailTab(`${ADS_DETAIL_BRAND_TAB} sb purchased`),
+      ]);
+      sp.forEach(r => {
+        if (!String(r.date).startsWith(prefix)) return;
+        const adv = String(r.advertised_asin || '').toUpperCase(), buy = String(r.purchased_asin || '').toUpperCase();
+        const units = parseInt(r.units, 10) || 0;
+        if (!adv || !buy || adv === buy || !units) return;
         const moved = Math.min(units, map[adv] || 0);
-        if (!moved) continue;
+        if (!moved) return;
         map[adv] -= moved;
         map[buy] = (map[buy] || 0) + moved;
-      }
+      });
+      sb.forEach(r => {
+        if (!String(r.date).startsWith(prefix)) return;
+        const buy = String(r.purchased_asin || '').toUpperCase();
+        const units = parseInt(r.units, 10) || 0;
+        if (buy && units) map[buy] = (map[buy] || 0) + units;
+      });
     } catch (e) {
-      console.warn('[TopProducts] purchased-product reassignment skipped:', e.message);
+      console.warn('[TopProducts] purchased-product ad credit skipped:', e.message);
     }
   }
 
@@ -5506,13 +5533,9 @@ async function initSns() {
       if (asin) asinAdUnitsMap[asin] = (asinAdUnitsMap[asin] || 0) + (parseInt(r.ad_units, 10) || 0);
     });
 
-    // ADDED 2026-12-18 — credit ad units to the product actually BOUGHT.
-    // The Ad Orders sheet credits every unit bought after an ad click to the
-    // ADVERTISED product (e.g. Nov 2026: 3 ad units on Firming 50 ml, though
-    // 2 of them were Toning Essence 30 ml). Amazon's Purchased Product report
-    // ("amala purchased" tab, Ads Detail Cache) lists those other-product
-    // purchases, so each one moves from the advertised ASIN to the purchased
-    // ASIN. Total ad units don't change; they just land on the right row.
+
+    // ADDED 2026-12-18 — ad units credited to the product actually bought,
+    // plus Sponsored Brands units per product (see reassignAdUnitsToPurchased).
     await reassignAdUnitsToPurchased(asinAdUnitsMap, targetYear, targetMonth);
     if (prevYear && prevMonth) await reassignAdUnitsToPurchased(prevAsinAdUnitsMap, prevYear, prevMonth);
 
@@ -7496,32 +7519,59 @@ async function initSns() {
   const PRODUCT_NAMES_SHEET_ID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.fileId;
   const PRODUCT_NAMES_GID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.gid;
 
-  // ADDED 2026-12-18 — see buildTopProductsTable. Reads the "amala purchased"
-  // tab (Amazon Ads Purchased Product report) from the Ads Detail Cache.
+  // ADDED 2026-12-18 per Jaclyn — credit ad units to the product actually
+  // BOUGHT, in the Sales by Product table (Units / Units (Ads) / Units (Organic)).
+  // The Ad Orders sheet gives Sponsored Products + Sponsored Display units per
+  // ADVERTISED product, so a shopper who clicked one product's ad and bought
+  // another was counted on the advertised row (which could then show more ad
+  // units than units sold). From the Ads Detail Cache:
+  //   "<brand> purchased"    (Amazon SP Purchased Product report) — units of a
+  //                          different product bought after an ad move from
+  //                          the advertised ASIN to the purchased ASIN
+  //   "<brand> sb purchased" (Amazon SB Purchased Product report) — Sponsored
+  //                          Brands units added to the product bought (SB has
+  //                          no per-product units in the Ad Orders sheet)
   const ADS_DETAIL_SHEET_ID = '1IqWkD-bmRktYLmOTBZyW3MWF0Ujo9754eRbHMLpb23c';
+  const ADS_DETAIL_BRAND_TAB = 'amala';
+  async function fetchAdsDetailTab(tab) {
+    const url = `https://docs.google.com/spreadsheets/d/${ADS_DETAIL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tab)}&_cb=${Date.now()}`;
+    const csv = await fetch(url).then(r => r.ok ? r.text() : '').catch(() => '');
+    if (!csv || !csv.startsWith('"date"')) return [];
+    const lines = csv.trim().split('\n');
+    const head = parseCsvLine(lines[0]).map(h => h.replace(/^"|"$/g, '').trim());
+    // A tab that doesn't exist makes gviz return the first tab instead — only
+    // accept the purchased-product layout.
+    if (!head.includes('purchased_asin')) return [];
+    return lines.slice(1).map(l => {
+      const c = parseCsvLine(l).map(v => v.replace(/^"|"$/g, '').trim());
+      return Object.fromEntries(head.map((h, i) => [h, c[i] || '']));
+    });
+  }
   async function reassignAdUnitsToPurchased(map, year, month) {
     try {
-      const url = `https://docs.google.com/spreadsheets/d/${ADS_DETAIL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('amala purchased')}&_cb=${Date.now()}`;
-      const csv = await fetch(url).then(r => r.ok ? r.text() : '').catch(() => '');
-      if (!csv || !csv.startsWith('"date"')) return;
-      const lines = csv.trim().split('\n');
-      const head = parseCsvLine(lines[0]).map(h => h.replace(/^"|"$/g, '').trim());
-      const iDate = head.indexOf('date'), iAdv = head.indexOf('advertised_asin'), iBuy = head.indexOf('purchased_asin'), iUnits = head.indexOf('units');
-      if ([iDate, iAdv, iBuy, iUnits].some(i => i < 0)) return;
       const prefix = `${year}-${String(month).padStart(2, '0')}`;
-      for (let i = 1; i < lines.length; i++) {
-        const c = parseCsvLine(lines[i]).map(v => v.replace(/^"|"$/g, '').trim());
-        if (!String(c[iDate] || '').startsWith(prefix)) continue;
-        const adv = String(c[iAdv] || '').toUpperCase(), buy = String(c[iBuy] || '').toUpperCase();
-        const units = parseInt(c[iUnits], 10) || 0;
-        if (!adv || !buy || adv === buy || !units) continue;
+      const [sp, sb] = await Promise.all([
+        fetchAdsDetailTab(`${ADS_DETAIL_BRAND_TAB} purchased`),
+        fetchAdsDetailTab(`${ADS_DETAIL_BRAND_TAB} sb purchased`),
+      ]);
+      sp.forEach(r => {
+        if (!String(r.date).startsWith(prefix)) return;
+        const adv = String(r.advertised_asin || '').toUpperCase(), buy = String(r.purchased_asin || '').toUpperCase();
+        const units = parseInt(r.units, 10) || 0;
+        if (!adv || !buy || adv === buy || !units) return;
         const moved = Math.min(units, map[adv] || 0);
-        if (!moved) continue;
+        if (!moved) return;
         map[adv] -= moved;
         map[buy] = (map[buy] || 0) + moved;
-      }
+      });
+      sb.forEach(r => {
+        if (!String(r.date).startsWith(prefix)) return;
+        const buy = String(r.purchased_asin || '').toUpperCase();
+        const units = parseInt(r.units, 10) || 0;
+        if (buy && units) map[buy] = (map[buy] || 0) + units;
+      });
     } catch (e) {
-      console.warn('[TopProducts] purchased-product reassignment skipped:', e.message);
+      console.warn('[TopProducts] purchased-product ad credit skipped:', e.message);
     }
   }
 
@@ -7616,13 +7666,9 @@ async function initSns() {
       if (asin) asinAdUnitsMap[asin] = (asinAdUnitsMap[asin] || 0) + (parseInt(r.ad_units, 10) || 0);
     });
 
-    // ADDED 2026-12-18 — credit ad units to the product actually BOUGHT.
-    // The Ad Orders sheet credits every unit bought after an ad click to the
-    // ADVERTISED product (e.g. Nov 2026: 3 ad units on Firming 50 ml, though
-    // 2 of them were Toning Essence 30 ml). Amazon's Purchased Product report
-    // ("amala purchased" tab, Ads Detail Cache) lists those other-product
-    // purchases, so each one moves from the advertised ASIN to the purchased
-    // ASIN. Total ad units don't change; they just land on the right row.
+
+    // ADDED 2026-12-18 — ad units credited to the product actually bought,
+    // plus Sponsored Brands units per product (see reassignAdUnitsToPurchased).
     await reassignAdUnitsToPurchased(asinAdUnitsMap, targetYear, targetMonth);
     if (prevYear && prevMonth) await reassignAdUnitsToPurchased(prevAsinAdUnitsMap, prevYear, prevMonth);
 

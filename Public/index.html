@@ -5383,6 +5383,35 @@ async function initSns() {
   const PRODUCT_NAMES_SHEET_ID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.fileId;
   const PRODUCT_NAMES_GID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.gid;
 
+  // ADDED 2026-12-18 — see buildTopProductsTable. Reads the "amala purchased"
+  // tab (Amazon Ads Purchased Product report) from the Ads Detail Cache.
+  const ADS_DETAIL_SHEET_ID = '1IqWkD-bmRktYLmOTBZyW3MWF0Ujo9754eRbHMLpb23c';
+  async function reassignAdUnitsToPurchased(map, year, month) {
+    try {
+      const url = `https://docs.google.com/spreadsheets/d/${ADS_DETAIL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('amala purchased')}&_cb=${Date.now()}`;
+      const csv = await fetch(url).then(r => r.ok ? r.text() : '').catch(() => '');
+      if (!csv || !csv.startsWith('"date"')) return;
+      const lines = csv.trim().split('\n');
+      const head = parseCsvLine(lines[0]).map(h => h.replace(/^"|"$/g, '').trim());
+      const iDate = head.indexOf('date'), iAdv = head.indexOf('advertised_asin'), iBuy = head.indexOf('purchased_asin'), iUnits = head.indexOf('units');
+      if ([iDate, iAdv, iBuy, iUnits].some(i => i < 0)) return;
+      const prefix = `${year}-${String(month).padStart(2, '0')}`;
+      for (let i = 1; i < lines.length; i++) {
+        const c = parseCsvLine(lines[i]).map(v => v.replace(/^"|"$/g, '').trim());
+        if (!String(c[iDate] || '').startsWith(prefix)) continue;
+        const adv = String(c[iAdv] || '').toUpperCase(), buy = String(c[iBuy] || '').toUpperCase();
+        const units = parseInt(c[iUnits], 10) || 0;
+        if (!adv || !buy || adv === buy || !units) continue;
+        const moved = Math.min(units, map[adv] || 0);
+        if (!moved) continue;
+        map[adv] -= moved;
+        map[buy] = (map[buy] || 0) + moved;
+      }
+    } catch (e) {
+      console.warn('[TopProducts] purchased-product reassignment skipped:', e.message);
+    }
+  }
+
   async function buildTopProductsTable(allRows, targetYear, targetMonth, adOrderRows = [], prevYear = null, prevMonth = null, prevAdOrderRows = [], returnsByAsin = {}, returnsByAsinPrev = {}) {
     const prefix = `${targetYear}-${String(targetMonth).padStart(2,'0')}`;
 
@@ -5476,6 +5505,16 @@ async function initSns() {
       const asin = (r.asin || r.sku || '').trim().toUpperCase();
       if (asin) asinAdUnitsMap[asin] = (asinAdUnitsMap[asin] || 0) + (parseInt(r.ad_units, 10) || 0);
     });
+
+    // ADDED 2026-12-18 — credit ad units to the product actually BOUGHT.
+    // The Ad Orders sheet credits every unit bought after an ad click to the
+    // ADVERTISED product (e.g. Nov 2026: 3 ad units on Firming 50 ml, though
+    // 2 of them were Toning Essence 30 ml). Amazon's Purchased Product report
+    // ("amala purchased" tab, Ads Detail Cache) lists those other-product
+    // purchases, so each one moves from the advertised ASIN to the purchased
+    // ASIN. Total ad units don't change; they just land on the right row.
+    await reassignAdUnitsToPurchased(asinAdUnitsMap, targetYear, targetMonth);
+    if (prevYear && prevMonth) await reassignAdUnitsToPurchased(prevAsinAdUnitsMap, prevYear, prevMonth);
 
     // Fetch product name lookup sheet.
     // Tab gid=164358627: col A = ASIN, col B = SKU (base, no -SF), col C = Product Name.
@@ -7457,6 +7496,35 @@ async function initSns() {
   const PRODUCT_NAMES_SHEET_ID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.fileId;
   const PRODUCT_NAMES_GID = window.SHEET_CFG.SHEET_MASTER_SKU_LIST.gid;
 
+  // ADDED 2026-12-18 — see buildTopProductsTable. Reads the "amala purchased"
+  // tab (Amazon Ads Purchased Product report) from the Ads Detail Cache.
+  const ADS_DETAIL_SHEET_ID = '1IqWkD-bmRktYLmOTBZyW3MWF0Ujo9754eRbHMLpb23c';
+  async function reassignAdUnitsToPurchased(map, year, month) {
+    try {
+      const url = `https://docs.google.com/spreadsheets/d/${ADS_DETAIL_SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('amala purchased')}&_cb=${Date.now()}`;
+      const csv = await fetch(url).then(r => r.ok ? r.text() : '').catch(() => '');
+      if (!csv || !csv.startsWith('"date"')) return;
+      const lines = csv.trim().split('\n');
+      const head = parseCsvLine(lines[0]).map(h => h.replace(/^"|"$/g, '').trim());
+      const iDate = head.indexOf('date'), iAdv = head.indexOf('advertised_asin'), iBuy = head.indexOf('purchased_asin'), iUnits = head.indexOf('units');
+      if ([iDate, iAdv, iBuy, iUnits].some(i => i < 0)) return;
+      const prefix = `${year}-${String(month).padStart(2, '0')}`;
+      for (let i = 1; i < lines.length; i++) {
+        const c = parseCsvLine(lines[i]).map(v => v.replace(/^"|"$/g, '').trim());
+        if (!String(c[iDate] || '').startsWith(prefix)) continue;
+        const adv = String(c[iAdv] || '').toUpperCase(), buy = String(c[iBuy] || '').toUpperCase();
+        const units = parseInt(c[iUnits], 10) || 0;
+        if (!adv || !buy || adv === buy || !units) continue;
+        const moved = Math.min(units, map[adv] || 0);
+        if (!moved) continue;
+        map[adv] -= moved;
+        map[buy] = (map[buy] || 0) + moved;
+      }
+    } catch (e) {
+      console.warn('[TopProducts] purchased-product reassignment skipped:', e.message);
+    }
+  }
+
   async function buildTopProductsTable(allRows, targetYear, targetMonth, adOrderRows = [], prevYear = null, prevMonth = null, prevAdOrderRows = [], returnsByAsin = {}, returnsByAsinPrev = {}) {
     const prefix = `${targetYear}-${String(targetMonth).padStart(2,'0')}`;
 
@@ -7547,6 +7615,16 @@ async function initSns() {
       const asin = (r.asin || r.sku || '').trim().toUpperCase();
       if (asin) asinAdUnitsMap[asin] = (asinAdUnitsMap[asin] || 0) + (parseInt(r.ad_units, 10) || 0);
     });
+
+    // ADDED 2026-12-18 — credit ad units to the product actually BOUGHT.
+    // The Ad Orders sheet credits every unit bought after an ad click to the
+    // ADVERTISED product (e.g. Nov 2026: 3 ad units on Firming 50 ml, though
+    // 2 of them were Toning Essence 30 ml). Amazon's Purchased Product report
+    // ("amala purchased" tab, Ads Detail Cache) lists those other-product
+    // purchases, so each one moves from the advertised ASIN to the purchased
+    // ASIN. Total ad units don't change; they just land on the right row.
+    await reassignAdUnitsToPurchased(asinAdUnitsMap, targetYear, targetMonth);
+    if (prevYear && prevMonth) await reassignAdUnitsToPurchased(prevAsinAdUnitsMap, prevYear, prevMonth);
 
     // Fetch product name lookup sheet.
     // Tab gid=164358627: col A = ASIN, col B = SKU (base, no -SF), col C = Product Name.
